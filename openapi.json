@@ -87,6 +87,26 @@
         }
       }
     },
+    "/api/v1/system/overview": {
+      "get": {
+        "tags": [
+          "0. System & Health"
+        ],
+        "summary": "Get System Overview",
+        "description": "Сводка состояния маркетплейса для веб-интерфейса (справочники, KPI и снапшот Flash Sale бакетов).",
+        "operationId": "get_system_overview_api_v1_system_overview_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/catalog/products": {
       "get": {
         "tags": [
@@ -339,9 +359,176 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "1. Покупатель (Клиент) — ФТ-1..ФТ-6"
+        ],
+        "summary": "Clear Cart",
+        "description": "Очистка корзины покупателя после оформления заказа.",
+        "operationId": "clear_cart_api_v1_cart__buyer_id__delete",
+        "parameters": [
+          {
+            "name": "buyer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Buyer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cart/{buyer_id}/items/{product_id}": {
+      "delete": {
+        "tags": [
+          "1. Покупатель (Клиент) — ФТ-1..ФТ-6"
+        ],
+        "summary": "Remove From Cart",
+        "description": "Удаление позиции из корзины покупателя.",
+        "operationId": "remove_from_cart_api_v1_cart__buyer_id__items__product_id__delete",
+        "parameters": [
+          {
+            "name": "buyer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Buyer Id"
+            }
+          },
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Product Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/orders": {
+      "get": {
+        "tags": [
+          "1. Покупатель (Клиент) — ФТ-1..ФТ-6"
+        ],
+        "summary": "List Orders",
+        "description": "Список заказов с деталями позиций, платежей и курьера (для витрины, WMS и курьера).",
+        "operationId": "list_orders_api_v1_orders_get",
+        "parameters": [
+          {
+            "name": "buyer_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Buyer Id"
+            }
+          },
+          {
+            "name": "warehouse_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Warehouse Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "1. Покупатель (Клиент) — ФТ-1..ФТ-6"
@@ -350,14 +537,14 @@
         "description": "ФТ-4 + Узел Этапа 5: Покупатель оформляет заказ.\n• Для акционных товаров (Flash Sale) выполняется атомарный декремент в одном из 10 шардированных\n  бакетов (sku:{id}:bucket_{0..9}) с мягким резервом на TTL = 10 минут.\n• Для всех товаров увеличивается reserved_qty и уменьшается available_qty на складе фулфилмента\n  со строгой защитой от оверселлинга (0% overselling).\n• Создаётся центральная сущность Order, строки OrderItem (с фиксацией price_at_purchase) и событие Outbox.",
         "operationId": "create_order_and_reserve_stock_api_v1_orders_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/OrderCreateRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -755,6 +942,54 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wms/stocks": {
+      "get": {
+        "tags": [
+          "3. Сотрудник склада (WMS) — ФТ-11..ФТ-13"
+        ],
+        "summary": "Wms List Stocks",
+        "description": "Просмотр всех адресных ячеек и остатков на складах фулфилмента (WarehouseStock).",
+        "operationId": "wms_list_stocks_api_v1_wms_stocks_get",
+        "parameters": [
+          {
+            "name": "warehouse_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Warehouse Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
