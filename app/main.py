@@ -1,13 +1,16 @@
 import json
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -58,6 +61,19 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def serve_frontend():
+    """Главная веб-витрина и панель управления 4 ролями маркетплейса."""
+    index_file = STATIC_DIR / "index.html"
+    if index_file.exists():
+        return FileResponse(str(index_file))
+    return JSONResponse({"message": "Frontend not found, open /docs for Swagger UI"})
 
 # Простой счётчик запросов для Rate Limiting (NFR: Защита от всплесков)
 _rate_window = {"minute": int(time.time() // 60), "count": 0}
@@ -131,6 +147,95 @@ def list_outbox_events(limit: int = 25, db: Session = Depends(get_db)):
     ]
 
 
+@app.get("/api/v1/system/overview", tags=["0. System & Health"])
+def get_system_overview(db: Session = Depends(get_db)):
+    """Сводка состояния маркетплейса для веб-интерфейса (справочники, KPI и снапшот Flash Sale бакетов)."""
+    flash_engine.cleanup_expired_reservations()
+    users = db.query(User).order_by(User.id.asc()).all()
+    sellers = db.query(Seller).order_by(Seller.id.asc()).all()
+    warehouses = db.query(Warehouse).order_by(Warehouse.id.asc()).all()
+    couriers = db.query(Courier).order_by(Courier.id.asc()).all()
+    products = db.query(Product).order_by(Product.id.asc()).all()
+    orders = db.query(Order).all()
+    outbox_count = db.query(OutboxEvent).count()
+
+    paid_statuses = {"PAID", "PACKED", "IN_DELIVERY", "DELIVERED"}
+    total_gmv = round(sum(float(o.total_amount) for o in orders if o.status in paid_statuses), 2)
+
+    flash_buckets = []
+    for p in products:
+        if p.is_flash_sale:
+            snap = flash_engine.get_buckets_snapshot(p.id)
+            flash_buckets.append({
+                "product_id": p.id,
+                "title": p.title,
+                "promo_price": float(p.promo_price or p.base_price),
+                "base_price": float(p.base_price),
+                "flash_sale_limit": p.flash_sale_limit,
+                "remaining_total": sum(snap.values()),
+                "buckets": snap,
+            })
+
+    return {
+        "kpis": {
+            "products_count": len(products),
+            "flash_sale_count": len(flash_buckets),
+            "orders_count": len(orders),
+            "paid_gmv_rub": total_gmv,
+            "outbox_events_count": outbox_count,
+            "redis_mode": "Redis Cluster" if flash_engine._redis is not None else "In-Memory Shards",
+            "reserve_ttl_seconds": settings.RESERVE_TTL_SECONDS,
+            "flash_sale_buckets_count": settings.FLASH_SALE_BUCKETS,
+        },
+        "users": [
+            {
+                "id": u.id,
+                "name": u.name,
+                "phone": u.phone,
+                "email": u.email,
+                "default_address": u.default_address,
+            }
+            for u in users
+        ],
+        "sellers": [
+            {
+                "id": s.id,
+                "shop_name": s.shop_name,
+                "inn": s.inn,
+                "rating": float(s.rating),
+                "commission_pct": float(s.commission_pct),
+            }
+            for s in sellers
+        ],
+        "warehouses": [
+            {
+                "id": w.id,
+                "name": w.name,
+                "region_code": w.region_code,
+                "warehouse_type": w.warehouse_type,
+                "lat": float(w.lat),
+                "lon": float(w.lon),
+            }
+            for w in warehouses
+        ],
+        "couriers": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "phone": c.phone,
+                "vehicle_type": c.vehicle_type,
+                "rating": float(c.rating),
+                "current_zone": c.current_zone,
+                "shift_status": c.shift_status,
+                "current_lat": float(c.current_lat),
+                "current_lon": float(c.current_lon),
+            }
+            for c in couriers
+        ],
+        "flash_sale_buckets": flash_buckets,
+    }
+
+
 # =============================================================================
 # РОЛЬ 1: ПОКУПАТЕЛЬ / КЛИЕНТ (ФТ-1 .. ФТ-6)
 # =============================================================================
@@ -171,13 +276,16 @@ def search_catalog(
         result.append({
             "id": p.id,
             "seller_id": p.seller_id,
+            "seller_name": p.seller.shop_name if p.seller else None,
             "category": p.category,
             "brand": p.brand,
             "title": p.title,
+            "description": p.description,
             "base_price": float(p.base_price),
             "promo_price": float(p.promo_price) if p.promo_price is not None else None,
             "effective_price": effective_price,
             "is_flash_sale": p.is_flash_sale,
+            "flash_sale_limit": p.flash_sale_limit,
             "rating": float(p.rating),
             "total_available_qty": total_available,
         })
@@ -289,6 +397,89 @@ def get_cart(buyer_id: int, db: Session = Depends(get_db)):
         "total_amount": round(subtotal, 2),
         "available_delivery_slots": ["10:00-14:00", "14:00-18:00", "18:00-22:00"],
     }
+
+
+@app.delete("/api/v1/cart/{buyer_id}/items/{product_id}", tags=["1. Покупатель (Клиент) — ФТ-1..ФТ-6"])
+def remove_from_cart(buyer_id: int, product_id: int, db: Session = Depends(get_db)):
+    """Удаление позиции из корзины покупателя."""
+    db.query(CartItem).filter(CartItem.buyer_id == buyer_id, CartItem.product_id == product_id).delete()
+    db.commit()
+    return get_cart(buyer_id, db)
+
+
+@app.delete("/api/v1/cart/{buyer_id}", tags=["1. Покупатель (Клиент) — ФТ-1..ФТ-6"])
+def clear_cart(buyer_id: int, db: Session = Depends(get_db)):
+    """Очистка корзины покупателя после оформления заказа."""
+    db.query(CartItem).filter(CartItem.buyer_id == buyer_id).delete()
+    db.commit()
+    return get_cart(buyer_id, db)
+
+
+@app.get("/api/v1/orders", tags=["1. Покупатель (Клиент) — ФТ-1..ФТ-6"])
+def list_orders(
+    buyer_id: Optional[int] = Query(None),
+    warehouse_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    """Список заказов с деталями позиций, платежей и курьера (для витрины, WMS и курьера)."""
+    q = db.query(Order)
+    if buyer_id is not None:
+        q = q.filter(Order.buyer_id == buyer_id)
+    if warehouse_id is not None:
+        q = q.filter(Order.warehouse_id == warehouse_id)
+    if status is not None:
+        q = q.filter(Order.status == status)
+    orders = q.order_by(Order.id.desc()).limit(50).all()
+    out = []
+    for o in orders:
+        out.append({
+            "order_id": o.id,
+            "buyer_id": o.buyer_id,
+            "buyer_name": o.buyer.name if o.buyer else f"User #{o.buyer_id}",
+            "warehouse_id": o.warehouse_id,
+            "warehouse_name": o.warehouse.name if o.warehouse else f"Warehouse #{o.warehouse_id}",
+            "status": o.status,
+            "total_amount": float(o.total_amount),
+            "delivery_address": o.delivery_address,
+            "delivery_slot": o.delivery_slot,
+            "verification_code": o.verification_code,
+            "reserve_expires_at": o.reserve_expires_at,
+            "created_at": o.created_at,
+            "courier": (
+                {
+                    "courier_id": o.courier.id,
+                    "name": o.courier.name,
+                    "vehicle_type": o.courier.vehicle_type,
+                    "current_lat": float(o.courier.current_lat),
+                    "current_lon": float(o.courier.current_lon),
+                }
+                if o.courier
+                else None
+            ),
+            "payments": [
+                {
+                    "payment_id": p.id,
+                    "idempotency_key": p.idempotency_key,
+                    "amount": float(p.amount),
+                    "status": p.status,
+                    "receipt_url": p.receipt_url,
+                }
+                for p in o.payments
+            ],
+            "items": [
+                {
+                    "product_id": i.product_id,
+                    "product_title": i.product.title if i.product else f"SKU #{i.product_id}",
+                    "seller_id": i.seller_id,
+                    "quantity": i.quantity,
+                    "price_at_purchase": float(i.price_at_purchase),
+                    "item_status": i.item_status,
+                }
+                for i in o.items
+            ],
+        })
+    return {"count": len(out), "orders": out}
 
 
 @app.post("/api/v1/orders", status_code=201, tags=["1. Покупатель (Клиент) — ФТ-1..ФТ-6"])
@@ -793,6 +984,32 @@ def wms_receive_and_putaway(req: WmsReceiveRequest, db: Session = Depends(get_db
     }
 
 
+@app.get("/api/v1/wms/stocks", tags=["3. Сотрудник склада (WMS) — ФТ-11..ФТ-13"])
+def wms_list_stocks(warehouse_id: Optional[int] = Query(None), db: Session = Depends(get_db)):
+    """Просмотр всех адресных ячеек и остатков на складах фулфилмента (WarehouseStock)."""
+    q = db.query(WarehouseStock)
+    if warehouse_id is not None:
+        q = q.filter(WarehouseStock.warehouse_id == warehouse_id)
+    rows = q.order_by(WarehouseStock.warehouse_id.asc(), WarehouseStock.bin_location.asc()).all()
+    return {
+        "count": len(rows),
+        "stocks": [
+            {
+                "warehouse_id": s.warehouse_id,
+                "warehouse_name": s.warehouse.name if s.warehouse else f"Склад #{s.warehouse_id}",
+                "product_id": s.product_id,
+                "product_title": s.product.title if s.product else f"SKU #{s.product_id}",
+                "bin_location": s.bin_location,
+                "available_qty": s.available_qty,
+                "reserved_qty": s.reserved_qty,
+                "version": s.version,
+                "is_flash_sale": s.product.is_flash_sale if s.product else False,
+            }
+            for s in rows
+        ],
+    }
+
+
 @app.get("/api/v1/wms/picking-tasks", tags=["3. Сотрудник склада (WMS) — ФТ-11..ФТ-13"])
 def wms_get_picking_tasks(warehouse_id: int = Query(1), db: Session = Depends(get_db)):
     """
@@ -818,6 +1035,7 @@ def wms_get_picking_tasks(warehouse_id: int = Query(1), db: Session = Depends(ge
             )
             pick_bins.append({
                 "product_id": item.product_id,
+                "product_title": item.product.title if item.product else f"SKU #{item.product_id}",
                 "quantity": item.quantity,
                 "bin_location": st.bin_location if st else "A-01-01",
             })

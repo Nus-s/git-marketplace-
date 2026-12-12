@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NovaMarket — Маркетплейс с фулфилментом и Flash Sales</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- TOP NAVIGATION -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" onclick="switchRole('buyer')">
+        <div class="brand-mark">NM</div>
+        <div class="brand-text">
+          <span class="brand-title">NovaMarket</span>
+          <span class="brand-sub">Fulfillment &amp; Flash Sale</span>
+        </div>
+      </div>
+
+      <nav class="role-nav" aria-label="Выбор роли">
+        <button class="role-tab active" data-role="buyer" onclick="switchRole('buyer')">
+          🛍️ Покупатель
+        </button>
+        <button class="role-tab" data-role="seller" onclick="switchRole('seller')">
+          🏪 Продавец
+        </button>
+        <button class="role-tab" data-role="wms" onclick="switchRole('wms')">
+          📦 Склад (WMS)
+        </button>
+        <button class="role-tab" data-role="courier" onclick="switchRole('courier')">
+          🚚 Курьер
+        </button>
+        <button class="role-tab flash-tab" data-role="architecture" onclick="switchRole('architecture')">
+          ⚡ Flash Sale &amp; Outbox
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="latency-pill" id="latencyBadge" title="Последняя задержка ответа API (X-Process-Time-Ms)">
+          <span class="pulse-dot"></span>
+          <span id="latencyValue">API OK</span>
+        </div>
+        <button class="cart-btn" onclick="openCartDrawer()">
+          🛒 Корзина
+          <span class="cart-badge" id="cartBadgeCount">0</span>
+        </button>
+        <a class="docs-link" href="/docs" target="_blank" rel="noopener">Swagger API ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== VIEW 1: BUYER (ФТ-1..ФТ-6) ==================== -->
+    <section id="view-buyer" class="view active">
+      <div class="hero-banner">
+        <div>
+          <div class="hero-eyebrow">⚡ Flash Sale Live · 0% Overselling · 10 Sharded Buckets</div>
+          <h1 class="hero-title">Горячие распродажи с гарантией резерва за 100 мс</h1>
+          <p class="hero-desc">
+            Атомарное списание стока через 10 шардированных бакетов Redis (TTL 10 минут), идемпотентная оплата через СБП / Карту и трекинг курьера от полки фулфилмента до двери.
+          </p>
+          <div class="hero-actions">
+            <button class="btn btn-flash" onclick="filterOnlyFlashSale()">🔥 Смотреть Flash Sale</button>
+            <button class="btn btn-ghost" onclick="switchRole('architecture')">⚡ Открыть монитор 10 бакетов</button>
+          </div>
+        </div>
+        <div class="hero-metrics">
+          <div class="hero-stat">
+            <div class="hero-stat-label">До конца волны</div>
+            <div class="hero-stat-value" id="heroCountdown">00:09:59</div>
+            <div class="hero-stat-sub">TTL мягкого резерва: 600 с</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-label">Сток в Flash Sale</div>
+            <div class="hero-stat-value" id="heroFlashRemaining">—</div>
+            <div class="hero-stat-sub" id="heroRedisMode">10 шардированных бакетов</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-label">Оформлено заказов</div>
+            <div class="hero-stat-value" id="heroOrdersCount">—</div>
+            <div class="hero-stat-sub">Сквозная Saga-оркестрация</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-label">Событий Outbox</div>
+            <div class="hero-stat-value" id="heroOutboxCount">—</div>
+            <div class="hero-stat-sub">Transactional Outbox / Kafka</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="context-bar">
+        <div class="context-group">
+          <span class="context-label">Покупатель:</span>
+          <select id="buyerSelect" class="select" onchange="onBuyerChanged()"></select>
+          <span class="context-label">Склад отгрузки:</span>
+          <select id="buyerWarehouseSelect" class="select"></select>
+        </div>
+        <div class="subtabs">
+          <button class="subtab active" id="buyerSubCatalog" onclick="switchBuyerSubtab('catalog')">Каталог товаров</button>
+          <button class="subtab" id="buyerSubOrders" onclick="switchBuyerSubtab('orders')">Мои заказы и трекинг (<span id="buyerOrdersCounter">0</span>)</button>
+        </div>
+      </div>
+
+      <!-- Buyer Sub-view: Catalog -->
+      <div id="buyer-catalog-pane">
+        <div class="filter-bar">
+          <div class="search-wrap">
+            <span class="search-icon">🔍</span>
+            <input id="searchInput" class="input" type="text" placeholder="Поиск по названию, бренду или описанию..." oninput="debouncedLoadCatalog()" />
+          </div>
+          <div class="category-chips" id="categoryChips">
+            <button class="chip active" data-cat="" onclick="selectCategory('')">Все товары</button>
+            <button class="chip flash-chip" id="flashFilterChip" onclick="toggleFlashFilter()">🔥 Только Flash Sale</button>
+            <button class="chip" data-cat="Смартфоны" onclick="selectCategory('Смартфоны')">Смартфоны</button>
+            <button class="chip" data-cat="Ноутбуки" onclick="selectCategory('Ноутбуки')">Ноутбуки</button>
+            <button class="chip" data-cat="Аудио и гаджеты" onclick="selectCategory('Аудио и гаджеты')">Аудио</button>
+            <button class="chip" data-cat="Игровые приставки" onclick="selectCategory('Игровые приставки')">Консоли</button>
+            <button class="chip" data-cat="Бытовая техника" onclick="selectCategory('Бытовая техника')">Техника</button>
+          </div>
+        </div>
+
+        <div class="product-grid" id="productGrid"></div>
+      </div>
+
+      <!-- Buyer Sub-view: Orders & Live Tracking -->
+      <div id="buyer-orders-pane" style="display:none;">
+        <div class="grid-2" style="align-items:start;">
+          <div>
+            <div class="panel-header" style="margin-bottom:12px;">
+              <div>
+                <h2 class="panel-title">Заказы покупателя (Saga-цикл)</h2>
+                <p class="panel-subtitle">Оплачивайте заказы с ключом идемпотентности, отменяйте резерв или оставляйте отзыв после вручения</p>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="refreshAll()">↻ Обновить</button>
+            </div>
+            <div id="buyerOrdersList"></div>
+          </div>
+
+          <div class="panel" style="position:sticky; top:84px;">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">🗺️ Онлайн-трекинг доставки (ФТ-6)</h2>
+                <p class="panel-subtitle" id="trackingSubtitle">Выберите заказ для просмотра маршрута курьера</p>
+              </div>
+              <span class="badge badge-blue" id="trackingStatusBadge">Ожидание</span>
+            </div>
+            <div class="map-box" id="trackingMapContainer"></div>
+            <div id="trackingDetails" style="margin-top:14px; font-size:13.5px; color:var(--text-secondary);"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: SELLER (ФТ-7..ФТ-10) ==================== -->
+    <section id="view-seller" class="view">
+      <div class="context-bar">
+        <div class="context-group">
+          <span class="context-label">Магазин селлера:</span>
+          <select id="sellerSelect" class="select" onchange="loadSellerAnalytics()"></select>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="refreshAll()">↻ Обновить аналитику</button>
+      </div>
+
+      <div class="kpi-grid" id="sellerKpis">
+        <div class="kpi-card">
+          <div class="kpi-label">Продано единиц (ФТ-10)</div>
+          <div class="kpi-value" id="sellerUnitsSold">0</div>
+          <div class="kpi-note">Оплаченные и доставленные позиции</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Выручка (GMV)</div>
+          <div class="kpi-value" id="sellerGmv">0 ₽</div>
+          <div class="kpi-note">Оборот магазина до комиссии</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Комиссия маркетплейса</div>
+          <div class="kpi-value" id="sellerCommission">0 ₽</div>
+          <div class="kpi-note" id="sellerCommissionPct">Тариф площадки</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">К выплате селлеру</div>
+          <div class="kpi-value" style="color:var(--emerald);" id="sellerNetPayout">0 ₽</div>
+          <div class="kpi-note">Чистая выручка на расчётный счёт</div>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <!-- Create SKU (ФТ-7) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Новый товар / SKU (ФТ-7)</h2>
+              <p class="panel-subtitle">Добавление карточки в каталог</p>
+            </div>
+          </div>
+          <form onsubmit="submitCreateProduct(event)">
+            <div class="field">
+              <label>Название товара</label>
+              <input id="spTitle" class="input" required placeholder="Например: MacBook Air M4 13 512GB" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>Категория</label>
+                <select id="spCategory" class="select">
+                  <option>Смартфоны</option>
+                  <option>Ноутбуки</option>
+                  <option>Аудио и гаджеты</option>
+                  <option>Игровые приставки</option>
+                  <option>Бытовая техника</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Бренд</label>
+                <input id="spBrand" class="input" required placeholder="Apple" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>Базовая цена (₽)</label>
+                <input id="spBasePrice" class="input" type="number" min="1" required value="99990" />
+              </div>
+              <div class="field">
+                <label>Промо-цена (₽)</label>
+                <input id="spPromoPrice" class="input" type="number" min="1" placeholder="Опционально" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Описание</label>
+              <textarea id="spDesc" class="textarea" rows="2" placeholder="Краткие характеристики товара..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">+ Создать SKU в каталоге</button>
+          </form>
+        </div>
+
+        <!-- Configure Flash Sale (ФТ-8) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Запуск Flash Sale (ФТ-8)</h2>
+              <p class="panel-subtitle">Разбиение лимита на 10 бакетов Redis</p>
+            </div>
+          </div>
+          <form onsubmit="submitFlashSaleConfig(event)">
+            <div class="field">
+              <label>Выберите товар (SKU)</label>
+              <select id="fsProductSelect" class="select"></select>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>Старая цена (₽)</label>
+                <input id="fsBasePrice" class="input" type="number" min="1" required value="129990" />
+              </div>
+              <div class="field">
+                <label>Цена Flash Sale (₽)</label>
+                <input id="fsPromoPrice" class="input" type="number" min="1" required value="74990" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>Лимит штук (пул)</label>
+                <input id="fsLimit" class="input" type="number" min="1" required value="20" />
+              </div>
+              <div class="field">
+                <label>Склад резерва</label>
+                <select id="fsWarehouseSelect" class="select"></select>
+              </div>
+            </div>
+            <p style="font-size:12.5px; color:var(--text-muted); margin:6px 0 14px;">
+              При сохранении сервер автоматически распределит лимит на 10 независимых бакетов (<code>sku:{id}:bucket:0..9</code>) и запишет событие <code>catalog.price_changed</code> в Outbox.
+            </p>
+            <button type="submit" class="btn btn-flash" style="width:100%;">🔥 Активировать Flash Sale</button>
+          </form>
+        </div>
+
+        <!-- Inbound Supply (ФТ-9) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Поставка на склад (ФТ-9)</h2>
+              <p class="panel-subtitle">Пополнение остатков фулфилмента</p>
+            </div>
+          </div>
+          <form onsubmit="submitInboundSupply(event)">
+            <div class="field">
+              <label>Товар (SKU)</label>
+              <select id="inProductSelect" class="select"></select>
+            </div>
+            <div class="field">
+              <label>Склад фулфилмента</label>
+              <select id="inWarehouseSelect" class="select"></select>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>Количество (шт.)</label>
+                <input id="inQty" class="input" type="number" min="1" required value="25" />
+              </div>
+              <div class="field">
+                <label>Ячейка (bin_location)</label>
+                <input id="inBin" class="input" required value="A-04-11" />
+              </div>
+            </div>
+            <p style="font-size:12.5px; color:var(--text-muted); margin:6px 0 14px;">
+              Увеличивает <code>available_qty</code> в таблице <code>warehouse_stocks</code> с инкрементом версии (Optimistic Locking).
+            </p>
+            <button type="submit" class="btn btn-emerald" style="width:100%;">📥 Оформить поставку партии</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: WMS WAREHOUSE (ФТ-11..ФТ-13) ==================== -->
+    <section id="view-wms" class="view">
+      <div class="context-bar">
+        <div class="context-group">
+          <span class="context-label">Активный склад фулфилмента:</span>
+          <select id="wmsWarehouseSelect" class="select" onchange="loadWmsView()"></select>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="loadWmsView()">↻ Обновить задания</button>
+      </div>
+
+      <div class="grid-2" style="align-items:start;">
+        <!-- Picking & Packing Queue (ФТ-12, ФТ-13) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">📋 Задания на сборку и упаковку (ФТ-12, ФТ-13)</h2>
+              <p class="panel-subtitle">Оплаченные заказы (<code>PAID</code>) с оптимальным маршрутом обхода ячеек</p>
+            </div>
+            <span class="badge badge-blue" id="wmsTasksBadge">0 заданий</span>
+          </div>
+          <div id="wmsPickingList"></div>
+        </div>
+
+        <!-- Putaway TSD form (ФТ-11) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">📟 Приёмка на ТСД / Putaway (ФТ-11)</h2>
+              <p class="panel-subtitle">Сканирование поставки и размещение в адресную ячейку хранения</p>
+            </div>
+          </div>
+          <form onsubmit="submitWmsReceive(event)">
+            <div class="field">
+              <label>Товар для размещения</label>
+              <select id="wmsProductSelect" class="select"></select>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>Количество (шт.)</label>
+                <input id="wmsQty" class="input" type="number" min="1" required value="10" />
+              </div>
+              <div class="field">
+                <label>Адресная ячейка (Bin)</label>
+                <input id="wmsBin" class="input" required value="B-02-09" />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">✓ Подтвердить размещение в ячейке</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Warehouse Stock Table -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">🗄️ Адресные остатки склада (WarehouseStock — N:M)</h2>
+            <p class="panel-subtitle">Контроль <code>available_qty &gt;= 0</code>, мягких резервов и версий строк (Optimistic Locking)</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Склад</th>
+                <th>Ячейка (Bin)</th>
+                <th>Товар (SKU)</th>
+                <th>Доступно</th>
+                <th>В резерве</th>
+                <th>Версия</th>
+                <th>Режим</th>
+              </tr>
+            </thead>
+            <tbody id="wmsStockTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: COURIER (ФТ-14..ФТ-15) ==================== -->
+    <section id="view-courier" class="view">
+      <div class="context-bar">
+        <div class="context-group">
+          <span class="context-label">Курьер на смене:</span>
+          <select id="courierSelect" class="select" onchange="loadCourierView()"></select>
+          <span class="badge badge-green" id="courierShiftBadge">ONLINE</span>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="loadCourierView()">↻ Обновить маршрутный лист</button>
+      </div>
+
+      <div class="grid-2" style="align-items:start;">
+        <!-- Ready for pickup (PACKED) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">📦 Готовы к забору со склада (ФТ-14)</h2>
+              <p class="panel-subtitle">Упакованные заказы в статусе <code>PACKED</code></p>
+            </div>
+            <span class="badge badge-violet" id="courierPackedCount">0</span>
+          </div>
+          <div id="courierPackedList"></div>
+        </div>
+
+        <!-- Active deliveries (IN_DELIVERY) -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">🚚 В пути к клиенту (ФТ-15)</h2>
+              <p class="panel-subtitle">Отправка GPS-телеметрии и подтверждение вручения по коду</p>
+            </div>
+            <span class="badge badge-amber" id="courierActiveCount">0</span>
+          </div>
+          <div id="courierActiveList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 5: FLASH SALE & OUTBOX ARCHITECTURE ==================== -->
+    <section id="view-architecture" class="view">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">⚡ Симулятор пиковой нагрузки Flash Sale (0% Overselling)</h2>
+            <p class="panel-subtitle">Отправляет пачку параллельных <code>POST /api/v1/orders</code> и наглядно показывает работу 10 шардированных бакетов + защиту <code>409 Conflict</code></p>
+          </div>
+          <div class="context-group">
+            <select id="simProductSelect" class="select"></select>
+            <select id="simBurstCount" class="select">
+              <option value="5">5 параллельных покупателей</option>
+              <option value="10" selected>10 параллельных покупателей</option>
+              <option value="20">20 параллельных покупателей</option>
+            </select>
+            <button class="btn btn-flash" id="simRunBtn" onclick="runFlashSaleBurst()">🚀 Запустить шквал запросов</button>
+          </div>
+        </div>
+        <div id="simResultSummary" style="display:none; margin-top:12px;"></div>
+      </div>
+
+      <!-- 10 Sharded Buckets Cards -->
+      <div id="architectureBucketsArea"></div>
+
+      <!-- Transactional Outbox Log -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">📨 Журнал Transactional Outbox (Шина событий Kafka / Saga)</h2>
+            <p class="panel-subtitle">Гарантированная публикация доменных событий в рамках ACID-транзакции БД</p>
+          </div>
+          <div class="context-group">
+            <button class="btn btn-outline btn-sm" onclick="loadArchitectureView()">↻ Обновить события</button>
+            <a class="btn btn-outline btn-sm" href="http://localhost:8001/docs" target="_blank" rel="noopener">Mock-Банк (:8001) ↗</a>
+          </div>
+        </div>
+        <div class="outbox-list" id="outboxList"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== PRODUCT DETAIL MODAL ==================== -->
+  <div class="backdrop" id="productModalBackdrop" onclick="if(event.target===this) closeProductModal()">
+    <div class="modal" id="productModalContent"></div>
+  </div>
+
+  <!-- ==================== CART SLIDE-OVER DRAWER ==================== -->
+  <div class="drawer-backdrop" id="cartDrawerBackdrop" onclick="if(event.target===this) closeCartDrawer()">
+    <div class="drawer">
+      <div class="panel-header" style="margin-bottom:4px;">
+        <div>
+          <h2 class="panel-title">🛒 Корзина покупателя (ФТ-3)</h2>
+          <p class="panel-subtitle" id="cartBuyerName">—</p>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="closeCartDrawer()">✕</button>
+      </div>
+
+      <div class="drawer-items" id="cartItemsContainer"></div>
+
+      <div style="border-top:1px solid var(--border); padding-top:14px;">
+        <div class="field">
+          <label>Промокод (доступен <code>SALE5</code> — скидка 5%)</label>
+          <div style="display:flex; gap:8px;">
+            <input id="cartPromoInput" class="input" style="flex:1;" placeholder="SALE5" value="SALE5" />
+            <button class="btn btn-outline btn-sm" onclick="applyPromoToCart()">Применить</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Адрес доставки</label>
+          <input id="checkoutAddress" class="input" placeholder="г. Москва, Ленинский пр-т, д. 45, кв. 12" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Интервал доставки</label>
+            <select id="checkoutSlot" class="select">
+              <option value="10:00-14:00">10:00–14:00</option>
+              <option value="14:00-18:00">14:00–18:00</option>
+              <option value="18:00-22:00" selected>18:00–22:00</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Итого к оплате</label>
+            <div style="font-size:21px; font-weight:800; padding-top:4px;" id="cartTotalAmount">0 ₽</div>
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; margin-top:8px;">
+          <button class="btn btn-danger-soft btn-sm" onclick="clearCurrentCart()">Очистить</button>
+          <button class="btn btn-primary" style="flex:1;" id="checkoutSubmitBtn" onclick="checkoutFromCart()">
+            Оформить заказ и резерв (TTL 10 мин)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOASTS -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

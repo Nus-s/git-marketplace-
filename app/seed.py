@@ -103,6 +103,48 @@ def seed_initial_data(db: Session) -> dict:
             weight_g=3080,
             rating=4.94,
         ),
+        Product(
+            id=4,
+            seller_id=1,
+            category="Аудио и гаджеты",
+            brand="Apple",
+            title="Наушники Apple AirPods Pro 2 (USB-C, MagSafe) — Flash Sale",
+            description="Активное шумоподавление нового поколения H2 и пространственное аудио.",
+            base_price=26990.00,
+            promo_price=18990.00,
+            is_flash_sale=True,
+            flash_sale_limit=50,
+            weight_g=51,
+            rating=4.96,
+        ),
+        Product(
+            id=5,
+            seller_id=1,
+            category="Игровые приставки",
+            brand="Sony",
+            title="Игровая консоль Sony PlayStation 5 Slim 1TB + DualSense",
+            description="Ультраскоростной SSD, трассировка лучей 4K 120 Гц и беспроводной геймпад.",
+            base_price=64990.00,
+            promo_price=57990.00,
+            is_flash_sale=False,
+            flash_sale_limit=0,
+            weight_g=3200,
+            rating=4.98,
+        ),
+        Product(
+            id=6,
+            seller_id=2,
+            category="Бытовая техника",
+            brand="DeLonghi",
+            title="Кофемашина DeLonghi Magnifica Evo ECAM 290.81",
+            description="Автоматический капучинатор LatteCrema, встроенная кофемолка 13 степеней.",
+            base_price=58990.00,
+            promo_price=49990.00,
+            is_flash_sale=False,
+            flash_sale_limit=0,
+            weight_g=9400,
+            rating=4.91,
+        ),
     ]
     db.add_all(products)
     db.flush()
@@ -112,13 +154,18 @@ def seed_initial_data(db: Session) -> dict:
         WarehouseStock(warehouse_id=1, product_id=1, bin_location="A-01-01", available_qty=100, reserved_qty=0),
         WarehouseStock(warehouse_id=1, product_id=2, bin_location="B-03-12", available_qty=40, reserved_qty=0),
         WarehouseStock(warehouse_id=1, product_id=3, bin_location="C-07-04", available_qty=25, reserved_qty=0),
+        WarehouseStock(warehouse_id=1, product_id=4, bin_location="A-02-05", available_qty=50, reserved_qty=0),
+        WarehouseStock(warehouse_id=1, product_id=5, bin_location="B-05-08", available_qty=18, reserved_qty=0),
+        WarehouseStock(warehouse_id=1, product_id=6, bin_location="C-09-02", available_qty=12, reserved_qty=0),
         WarehouseStock(warehouse_id=2, product_id=1, bin_location="D-01-02", available_qty=15, reserved_qty=0),
+        WarehouseStock(warehouse_id=2, product_id=4, bin_location="D-01-06", available_qty=10, reserved_qty=0),
     ]
     db.add_all(stocks)
     db.commit()
 
-    # Инициализируем 10 шардированных бакетов в памяти/Redis для Flash Sale SKU #1 (10 x 10 = 100 шт.)
+    # Инициализируем 10 шардированных бакетов в памяти/Redis для Flash Sale SKU #1 и #4
     flash_engine.init_sku_buckets(product_id=1, total_qty=100)
+    flash_engine.init_sku_buckets(product_id=4, total_qty=50)
 
     return {
         "status": "seeded",
